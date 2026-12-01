@@ -625,11 +625,13 @@ def parse_variety(name: str) -> dict:
     if not qi and re.search(r"[\u4e00-\u9fff]{2,4}篇", stem):
         special = True
     air_date = parse_air_date(stem)
-    # 标题：去掉日期、期数、技术词后的剩余文字
+    # 标题：去掉日期、集号 token、技术词后的剩余文字
     # 方括号整段是来源/体积标记（[322458_suhd_25fps_tv_3.73GB]），先删
     title = re.sub(r"[\[【][^\]】]*[\]】]", " ", stem)
     title = _AIR_DATE.sub(" ", title)
-    title = _VARIETY_QI.sub(" ", title)
+    # SxxExx 是我们自己生成的集号 token，不该进标题；期数（第N期）保留——
+    # 特别篇的 S00E 编号不等于期数，剥掉会丢信息
+    title = re.sub(r"(?<![A-Za-z0-9])S\d{2}E\d{2}(?![A-Za-z0-9])", " ", title, flags=re.I)
     title = re.sub(r"[()（）]", " ", title)
     title = re.sub(
         r"\d{3,4}[pPkK]\b|[248]K\b|x26[45]|10bit|WEB-?DL|BluRay|HDTV|HEVC|AAC"
@@ -640,6 +642,31 @@ def parse_variety(name: str) -> dict:
     )
     title = re.sub(r"[_\-.]+", " ", title).strip(" 　-:：|")
     return {"qi": qi, "part": part, "special": special, "title": title, "air_date": air_date}
+
+
+def clean_special_title(title: str, show: str = "") -> str:
+    """剥掉我们自己叠出来的「剧名 / SxxExx」前缀层，让重复执行保持幂等。
+
+    整理过的文件再识别时，文件名里已经有「现在就出发.S00E01.」前缀，
+    parse_variety 会把前缀当成标题的一部分，每跑一次就叠一层
+    （v0.3.2 之前会叠出「现在就出发.S00E01.现在就出发.S00E01.×××」）。
+    这里把剧名、SxxExx 和分隔符反复剥掉直到稳定。
+    """
+    t = (title or "").strip()
+    show = (show or "").strip()
+    sep = r"[.\-_\s:：|!！、]+"
+    for _ in range(5):
+        before = t
+        if show:
+            t = re.sub(rf"^{re.escape(show)}{sep}", "", t)
+        t = re.sub(rf"^S\d{{2}}E\d{{2}}{sep}", "", t, flags=re.I)
+        t = t.strip(" ._-:：|!！、")
+        if not t:
+            # 全被剥空说明整段就是前缀，原样退回，标题不能变成空
+            return before
+        if t == before:
+            break
+    return t
 
 
 def variety_expected_episode(qi: int, part: str) -> int:

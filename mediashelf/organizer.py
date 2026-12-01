@@ -135,10 +135,15 @@ def build_plan(
     for idx, rec in enumerate(specials, 1):
         rec["season"] = 0
         rec["episode"] = idx
-        rec["ep_title"] = (
+        meta = rec.get("meta") or {}
+        raw_title = (
             rec.get("ep_title")
             or naming.parse_variety(rec.get("name") or rec["path"]).get("title")
             or ""
+        )
+        # 重复执行时 ep_title 里可能已经带着「剧名.S00E01.」前缀，剥掉防叠加
+        rec["ep_title"] = naming.clean_special_title(
+            raw_title, str(meta.get("cn") or meta.get("en") or "")
         )
     # collection_id / 归一化名 → 目录名。同一系列只允许一个目录。
     collection_dirs: dict[str, str] = {}
@@ -154,6 +159,9 @@ def build_plan(
         video = Path(record["path"])
         is_tv = record.get("kind") in ("tv", "special")
         is_special = record.get("kind") == "special"
+        # special 的 season 是 0（Season 00/Specials），不能被 or 1 吃掉；
+        # 视频目录和 nfo 路径共用这一个值（v0.3.3 前 nfo 单独 or 1，写成 S01E0X.nfo）
+        season_no = 0 if is_special else int(record.get("season") or 1)
 
         # 剧集用 SxxExx 模板，综艺特别篇用带标题的 S00E 模板，电影用普通模板
         if is_special:
@@ -168,8 +176,6 @@ def build_plan(
             folder_name = naming.render_folder(record, folder_template)
             if is_tv:
                 # 剧集标准结构：剧名 (年)/Season 01/剧名 - S01E01.mkv
-                # special 的 season 是 0（Season 00/Specials），不能被 or 1 吃掉
-                season_no = 0 if is_special else int(record.get("season") or 1)
                 target_dir = root / folder_name / f"Season {season_no:02d}"
             else:
                 target_dir = root / folder_name
@@ -217,7 +223,6 @@ def build_plan(
 
         if write_nfo and has_meta:
             if is_tv:
-                season_no = int(record.get("season") or 1)
                 episode_no = int(record.get("episode") or 0)
                 ops.append(
                     Op(

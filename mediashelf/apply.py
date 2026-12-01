@@ -193,9 +193,12 @@ def _do_nfo(op: Op) -> str:
             # 加更/花絮在 TMDB 没有集条目，meta 里的 tmdbid 是剧的，
             # 写进单集 nfo 会让刮削器错链到正片，去掉
             ep_meta = {k: v for k, v in meta.items() if k not in ("tmdbid", "overview", "rating")}
+        # season 可能是 0（特别篇 Specials），只有 None 才回退 1——
+        # 用 `or 1` 会把 0 吃掉，nfo 被写成 season=1（v0.3.3 前的 bug）
+        season_val = op.payload.get("season")
         content = nfo_mod.build_episode_nfo(
             ep_meta,
-            int(op.payload.get("season") or 1),
+            1 if season_val is None else int(season_val),
             int(op.payload.get("episode") or 0),
             op.payload.get("ep_title") or "",
         )

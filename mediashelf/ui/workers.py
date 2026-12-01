@@ -448,7 +448,10 @@ class IdentifyWorker(QThread):
             record["kind"] = "special"
             record["season"] = 0
             record["episode"] = 0  # organizer 按播出日期统一编 S00E
-            record["ep_title"] = variety.get("title") or ""
+            # 重识别已整理过的文件时标题里带着「剧名.S00E01.」前缀，剥掉防叠加
+            record["ep_title"] = naming.clean_special_title(
+                variety.get("title") or "", str(best.get("cn") or "")
+            )
         elif is_tv and variety.get("qi"):
             hit = self._match_variety_episode(best.get("id"), record.get("season"), variety)
             if hit:

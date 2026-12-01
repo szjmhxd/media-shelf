@@ -763,5 +763,129 @@ class VarietyTest(unittest.TestCase):
         self.assertTrue(any("Season 00/" in d and ".S00E02." in d for d in dsts), dsts)
 
 
+class SpecialRerunFixTest(unittest.TestCase):
+    """特别篇重复执行幂等 + nfo 季号（v0.3.3 修复）。
+
+    v0.3.2 前的两个 bug：①重复执行把旧文件名整段吃进 ep_title，
+    文件名叠出「剧名.S00E01.剧名.S00E01.×××」三重前缀；
+    ②nfo 路径用 `season or 1`，特别篇被写成 S01E0X.nfo 且 season=1。
+    """
+
+    def test_parse_variety_strips_sxxexx_keeps_qi(self) -> None:
+        r = naming.parse_variety("现在就出发.S00E03.第1期加更：云南神秘食物.mkv")
+        self.assertNotIn("S00E03", r["title"])
+        self.assertEqual(
+            naming.clean_special_title(r["title"], "现在就出发"), "第1期加更：云南神秘食物"
+        )
+
+    def test_clean_special_title_strips_stacked_prefix(self) -> None:
+        self.assertEqual(
+            naming.clean_special_title("现在就出发.S00E01.现在就出发.S00E01.加更：x", "现在就出发"),
+            "加更：x",
+        )
+        self.assertEqual(
+            naming.clean_special_title("现在就出发 S00E03 加更：x", "现在就出发"), "加更：x"
+        )
+        # 干净标题不动；整段都是前缀时不剥成空
+        self.assertEqual(naming.clean_special_title("加更：x", "现在就出发"), "加更：x")
+        self.assertEqual(naming.clean_special_title("现在就出发", "现在就出发"), "现在就出发")
+
+    def _special_record(self, path: str, name: str, **extra) -> dict:
+        rec = {
+            "path": path,
+            "name": name,
+            "kind": "special",
+            "season": 0,
+            "episode": 0,
+            "checked": True,
+            "meta": {"cn": "现在就出发", "year": "2023", "tmdbid": 1},
+            "probe": ProbeResult(path=path, size=1),
+            "source": "",
+            "group": "",
+            "edition": "",
+        }
+        rec.update(extra)
+        return rec
+
+    def test_special_plan_nfo_is_season_0(self) -> None:
+        # nfo 路径以前单独 `season or 1`，把 S00 写成 S01E01.nfo
+        rec = self._special_record(
+            "N:/x/2023-08-16 第1期加更：云南.mkv", "2023-08-16 第1期加更：云南.mkv"
+        )
+        ops = organizer.build_plan(
+            [rec],
+            Path("N:/x"),
+            template="{cn}.{year}",
+            folder_template="{cn} ({year})",
+            organize=True,
+            write_nfo=True,
+            download_images=False,
+        )
+        nfo_ops = [
+            op for op in ops if op.kind == "write_nfo" and Path(op.dst).name.startswith("S0")
+        ]
+        self.assertEqual([Path(op.dst).name for op in nfo_ops], ["S00E01.nfo"])
+        self.assertEqual(nfo_ops[0].payload["season"], 0)
+
+    def test_special_rerun_idempotent(self) -> None:
+        # 用已整理好的文件名再规划一遍 → 目标名与现名一致，不产生任何改名
+        name = "现在就出发.S00E01.第1期加更：云南.mkv"
+        rec = self._special_record(f"N:/x/现在就出发 (2023)/Season 00/{name}", name, episode=1)
+        ops = organizer.build_plan(
+            [rec],
+            Path("N:/x"),
+            template="{cn}.{year}",
+            folder_template="{cn} ({year})",
+            organize=True,
+            write_nfo=True,
+            download_images=False,
+        )
+        moves = [op for op in ops if op.kind == "move" and op.dst]
+        self.assertEqual(moves, [], f"重复执行不应再改名：{[op.dst for op in moves]}")
+        self.assertEqual(Path(rec["target"]).name, name)
+        self.assertEqual(Path(rec["target"]).name.count("S00E01"), 1)
+
+    def test_special_plan_cleans_polluted_ep_title(self) -> None:
+        # 重识别已整理的文件时 ep_title 会叠上「剧名.S00E01.」前缀，规划时必须剥掉
+        rec = self._special_record(
+            "N:/x/2023-08-16 第1期加更：云南.mkv",
+            "2023-08-16 第1期加更：云南.mkv",
+            ep_title="现在就出发.S00E01.现在就出发.S00E01.加更：x",
+        )
+        ops = organizer.build_plan(
+            [rec],
+            Path("N:/x"),
+            template="{cn}.{year}",
+            folder_template="{cn} ({year})",
+            organize=True,
+            write_nfo=True,
+            download_images=False,
+        )
+        moves = [op for op in ops if op.kind == "move" and op.dst]
+        self.assertEqual(len(moves), 1)
+        self.assertEqual(Path(moves[0].dst).name, "现在就出发.S00E01.加更：x.mkv")
+
+    def test_do_nfo_keeps_season_zero(self) -> None:
+        # apply 写 nfo 时 payload season=0 不能被 or 1 吃掉
+        with tempfile.TemporaryDirectory() as tmp:
+            op = apply_mod.Op(
+                "write_nfo",
+                "",
+                str(Path(tmp) / "S00E01.nfo"),
+                "",
+                {
+                    "meta": {"cn": "现在就出发", "tmdbid": 1},
+                    "kind": "tv_special",
+                    "season": 0,
+                    "episode": 1,
+                    "ep_title": "第1期加更：x",
+                },
+            )
+            apply_mod._do_nfo(op)
+            content = (Path(tmp) / "S00E01.nfo").read_text(encoding="utf-8")
+        self.assertIn("<season>0</season>", content)
+        self.assertIn("<episode>1</episode>", content)
+
+
 if __name__ == "__main__":
     unittest.main()
