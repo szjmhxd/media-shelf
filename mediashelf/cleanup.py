@@ -239,6 +239,37 @@ def remove(candidates: list[Candidate]) -> Result:
     return result
 
 
+def remove_empty_folders(root: Path, protect_top: tuple[str, ...] | list[str] = ()) -> Result:
+    """只删「完全空」的目录（里面没有任何文件和子目录），自底向上，不动任何带文件的目录。
+
+    protect_top：root 下这些名字的一级目录即使空了也保留（分类目录容器）。
+    """
+    result = Result()
+    root = Path(root)
+    if not root.exists():
+        return result
+    protected = set(protect_top or ())
+    for current, _dirs, _files in os.walk(root, topdown=False):
+        path = Path(current)
+        if path == root:
+            continue
+        if path.parent == root and path.name in protected:
+            continue
+        try:
+            with os.scandir(path) as it:
+                if next(it, None) is not None:
+                    continue
+        except OSError as exc:
+            result.failed.append((path, str(exc)))
+            continue
+        ok, err = _rmdir(path)
+        if ok:
+            result.removed.append(path)
+        else:
+            result.failed.append((path, err))
+    return result
+
+
 def _all_dirs(root: Path) -> list[Path]:
     dirs = [root]
     stack = [root]

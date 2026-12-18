@@ -49,6 +49,8 @@ DEFAULTS: dict[str, Any] = {
     "folder_template": DEFAULT_FOLDER_TEMPLATE,
     "collection_suffix": "Collection",
     "group_collections": True,
+    # 整理时按 电影/电视剧/动漫/综艺/电视节目/其他 分类归档；同名跨类型建 Collection
+    "categorize_by_type": True,
     "download_images": True,
     "write_nfo": True,
     "keep_nfo_backup": True,

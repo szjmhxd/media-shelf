@@ -39,17 +39,25 @@ OP_LABEL = {
 }
 
 
-def scan(root: Path, recursive: bool = True, max_depth: int = 6) -> list[Path]:
-    """找出所有视频文件，跳过回收站、隐藏目录和 @eaDir 这类系统目录。"""
+def scan(root: Path, recursive: bool = True, max_depth: int = 6, progress=None) -> list[Path]:
+    """找出所有视频文件，跳过回收站、隐藏目录和 @eaDir 这类系统目录。
+
+    progress(dirs_seen, files_found, current_dir) 可选：每扫 25 个目录回调一次，
+    供 CLI 心跳日志显示进度（网络盘/慢盘上纯等待很难看出程序是否在跑）。
+    """
     skip = {"@eadir", "$recycle.bin", "system volume information", ".git", "node_modules"}
     results: list[Path] = []
 
     if recursive:
         stack = [(root, 0)]
+        dirs_seen = 0
         while stack:
             current, depth = stack.pop()
             if depth > max_depth:
                 continue
+            dirs_seen += 1
+            if progress is not None and (dirs_seen == 1 or dirs_seen % 25 == 0):
+                progress(dirs_seen, len(results), str(current))
             try:
                 entries = list(current.iterdir())
             except OSError:
@@ -62,6 +70,8 @@ def scan(root: Path, recursive: bool = True, max_depth: int = 6) -> list[Path]:
                     stack.append((entry, depth + 1))
                 elif entry.suffix.lower() in VIDEO_EXTS:
                     results.append(entry)
+        if progress is not None:
+            progress(dirs_seen, len(results), str(root))
     else:
         try:
             for entry in root.iterdir():

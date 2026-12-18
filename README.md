@@ -23,6 +23,20 @@ MediaShelf 的做法是：先用 ffprobe 读出真实参数，再用 TMDB 查出
 | 设置 / 删除 nfo | 生成 Kodi 标准 `movie.nfo` / `tvshow.nfo` / 每集 nfo，可同步下载 poster / fanart |
 | 撤销 | 每次执行写一份 CSV 日志，一键按日志反向还原 |
 
+## 命令行版（CLI）
+
+仓库自带命令行入口 `python -m mediashelf.cli`（复用同一套核心逻辑，不依赖 PySide6，只需 requests）：
+
+```bash
+python -m mediashelf.cli scan "D:\影视" --no-probe
+python -m mediashelf.cli identify --delay 0.35
+python -m mediashelf.cli plan --preset 简洁 --no-nfo --no-images
+python -m mediashelf.cli apply --preset 简洁 --yes
+python -m mediashelf.cli undo --yes
+```
+
+也支持通过 OpenList API 在云端改名/移动（适合夸克等挂载盘），详见 [docs/CLI.md](docs/CLI.md)。
+
 ## 安装
 
 ### 直接下载（推荐）

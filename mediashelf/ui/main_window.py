@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import apply as apply_mod
+from .. import categorize as categorize_mod
 from .. import cleanup as cleanup_mod
 from .. import config as cfg
 from .. import naming, organizer
@@ -103,6 +104,7 @@ class MainWindow(QMainWindow):
         self.root: Path | None = Path(config.get("last_dir")) if config.get("last_dir") else None
         self.worker = None
         self._loading = False
+        self._cat_map: dict[str, tuple[str, str]] | None = None
         self._client: TMDBClient | None = None
         self._key_state = ""
         self._key_error = ""
@@ -205,6 +207,14 @@ class MainWindow(QMainWindow):
         # 选项
         self.organize_check = QCheckBox("整理到子目录")
         self.organize_check.setChecked(True)
+        self.category_check = QCheckBox("按类型分类（电影/电视剧/动漫…）")
+        self.category_check.setChecked(bool(self.config.get("categorize_by_type", True)))
+        self.category_check.setToolTip(
+            "整理时先归入 电影 / 电视剧 / 动漫 / 综艺 / 电视节目 / 其他。\n"
+            "同名跨类型（如 爱情公寓 电视剧+电影）按最早年份的类型归类，"
+            "放进「片名 Collection」，其他类型放 Collection/电影 子目录。"
+        )
+        self.category_check.toggled.connect(self.refresh_all_previews)
         self.collection_check = QCheckBox("系列电影归入 Collection")
         self.collection_check.setChecked(bool(self.config.get("group_collections", True)))
         self.nfo_check = QCheckBox("写入 nfo")
@@ -229,7 +239,7 @@ class MainWindow(QMainWindow):
         self.filter_combo.currentIndexChanged.connect(self._apply_filter)
 
         row3 = QHBoxLayout()
-        for box in (self.organize_check, self.collection_check, self.nfo_check, self.image_check):
+        for box in (self.organize_check, self.category_check, self.collection_check, self.nfo_check, self.image_check):
             row3.addWidget(box)
         row3.addStretch(1)
         row3.addWidget(QLabel("筛选"))
@@ -640,6 +650,25 @@ class MainWindow(QMainWindow):
                 self._loading = False
             self.refresh_preview(row)
 
+    def _compute_category_map(self) -> dict[str, tuple[str, str]]:
+        """按当前记录的片名目录计算分类归档映射（用于预览显示）。"""
+        if not self.root or not self.organize_check.isChecked() or not self.category_check.isChecked():
+            return {}
+        template = self.config.get("folder_template", cfg.DEFAULT_FOLDER_TEMPLATE)
+        entries: list[tuple[str, str, str]] = []
+        for record in self.records:
+            if not record.get("checked", True):
+                continue
+            try:
+                folder = naming.render_folder(record, template)
+            except Exception:  # noqa: BLE001 - 模板写错时不能影响界面
+                continue
+            if not folder:
+                continue
+            year = str((record.get("meta") or {}).get("year") or "")
+            entries.append((folder, categorize_mod.record_type(record, self.root), year))
+        return categorize_mod.plan_folders(entries)
+
     def refresh_preview(self, row: int) -> None:
         if row >= len(self.records):
             return
@@ -653,7 +682,11 @@ class MainWindow(QMainWindow):
             folder = naming.render_folder(
                 record, self.config.get("folder_template", cfg.DEFAULT_FOLDER_TEMPLATE)
             )
-            shown = f"{folder}/{name}"
+            mapping = self._cat_map if self._cat_map is not None else self._compute_category_map()
+            if folder in mapping:
+                shown = f"{mapping[folder][0]}/{name}"
+            else:
+                shown = f"{folder}/{name}"
         self._loading = True
         new_item = self.table.item(row, COL_NEW)
         new_item.setText(shown)
@@ -661,8 +694,12 @@ class MainWindow(QMainWindow):
         self._loading = False
 
     def refresh_all_previews(self) -> None:
-        for row in range(min(self.table.rowCount(), len(self.records))):
-            self.refresh_preview(row)
+        self._cat_map = self._compute_category_map()
+        try:
+            for row in range(min(self.table.rowCount(), len(self.records))):
+                self.refresh_preview(row)
+        finally:
+            self._cat_map = None
 
     def _insert_field(self, index: int) -> None:
         token = self.field_combo.itemData(index)
@@ -733,7 +770,7 @@ class MainWindow(QMainWindow):
     def _build_plan(self, only_nfo: bool = False) -> list[organizer.Op]:
         if not self.root:
             return []
-        return organizer.build_plan(
+        ops = organizer.build_plan(
             self.records,
             self.root,
             template=self.template_edit.text(),
@@ -745,6 +782,13 @@ class MainWindow(QMainWindow):
             download_images=self.image_check.isChecked(),
             ep_template=cfg.DEFAULT_EP_TEMPLATE,
         )
+        if (
+            self.organize_check.isChecked()
+            and not only_nfo
+            and self.category_check.isChecked()
+        ):
+            ops = categorize_mod.apply_to_plan(ops, self.records, self.root)
+        return ops
 
     def _busy(self) -> bool:
         return bool(self.worker is not None and self.worker.isRunning())
