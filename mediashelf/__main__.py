@@ -8,12 +8,18 @@ from pathlib import Path
 
 
 def _load_theme() -> str:
-    """样式表在 ui/ 子目录；打包后路径同样成立（PyInstaller 保留包结构）。"""
+    """兼容旧调用：返回已按系统外观替换好的样式表。"""
+    from .ui import theme
+
     qss = Path(__file__).resolve().parent / "ui" / "theme.qss"
     try:
-        return qss.read_text(encoding="utf-8")
+        template = qss.read_text(encoding="utf-8")
     except OSError:
         return ""
+    for key, value in sorted(theme.LIGHT.items(), key=lambda item: len(item[0]), reverse=True):
+        template = template.replace("{{" + key + "}}", value)
+    template = template.replace("{{chevron}}", theme._chevron_icon(theme.LIGHT["label2"]))
+    return template
 
 
 def _install_crash_handler() -> None:
@@ -66,9 +72,9 @@ def main(argv: list[str] | None = None) -> int:
     app.setApplicationVersion(APP_VERSION)
     _install_crash_handler()
 
-    style = _load_theme()
-    if style:
-        app.setStyleSheet(style)
+    from .ui import theme
+
+    theme.apply_theme(app)
 
     window = MainWindow(Config())
     window.show()

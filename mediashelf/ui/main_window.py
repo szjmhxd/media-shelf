@@ -5,13 +5,14 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QAction, QColor, QFont
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt
+from PySide6.QtGui import QAction, QColor, QKeySequence, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QComboBox,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -22,7 +23,10 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QSizePolicy,
+    QStackedWidget,
     QStatusBar,
+    QStyle,
+    QStyledItemDelegate,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -37,6 +41,8 @@ from .. import naming, organizer
 from .. import nfo as nfo_mod
 from ..tmdb import TMDBClient
 from .dialogs import MatchDialog, PreviewDialog, ResidualDialog, SettingsDialog, ShellDialog
+from . import theme as ui_theme
+from .theme import AppleSwitch
 from .workers import (
     ApplyWorker,
     CleanApplyWorker,
@@ -81,19 +87,72 @@ EDIT_FIELDS = {
     COL_GROUP: (None, "group"),
 }
 
-STATUS_COLORS = {
-    "已匹配": "#1a7f37",
-    "手动指定": "#0969da",
-    "需人工确认": "#bc4c00",
-    "无搜索结果": "#cf222e",
-    "无匹配": "#cf222e",
-    "无匹配：文件名里没有片名": "#cf222e",
-    "网络错误": "#cf222e",
-    "Key 无效": "#cf222e",
-    "识别出错": "#cf222e",
-    "待识别": "#6e7781",
-    "探测中…": "#6e7781",
+STATUS_TONES = {
+    "已匹配": "success",
+    "手动指定": "accentText",
+    "需人工确认": "warn",
+    "无搜索结果": "danger",
+    "无匹配": "danger",
+    "无匹配：文件名里没有片名": "danger",
+    "网络错误": "danger",
+    "Key 无效": "danger",
+    "识别出错": "danger",
+    "待识别": "label2",
+    "探测中…": "label2",
 }
+
+
+def _status_color(status: str) -> QColor:
+    tone = STATUS_TONES.get(status)
+    if tone is None:
+        tone = "danger" if str(status).startswith("无匹配") else "label2"
+    return QColor(ui_theme.token(tone))
+
+
+class CheckBoxDelegate(QStyledItemDelegate):
+    """表格里的圆角复选框，替代 Windows 原生小方框。"""
+
+    def paint(self, painter: QPainter, option, index) -> None:
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        if option.state & QStyle.State_Selected:
+            painter.fillRect(option.rect, QColor(ui_theme.token("selected")))
+        state = index.data(Qt.CheckStateRole)
+        checked = state == Qt.Checked or state == 2
+        size = 17.0
+        cx = option.rect.center().x() + 0.5
+        cy = option.rect.center().y() + 0.5
+        box = QRectF(cx - size / 2, cy - size / 2, size, size)
+        if checked:
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(ui_theme.token("accent")))
+            painter.drawRoundedRect(box, 4.5, 4.5)
+            painter.setPen(
+                QPen(QColor("#FFFFFF"), 1.9, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+            )
+            painter.setBrush(Qt.NoBrush)
+            path = QPainterPath(QPointF(box.left() + 3.6, box.center().y() + 0.2))
+            path.lineTo(box.center().x() - 0.9, box.bottom() - 3.9)
+            path.lineTo(box.right() - 3.4, box.top() + 3.8)
+            painter.drawPath(path)
+        else:
+            painter.setPen(QPen(QColor(ui_theme.token("sepStrong")), 1.4))
+            painter.setBrush(QColor(ui_theme.token("cell")))
+            painter.drawRoundedRect(box, 4.5, 4.5)
+        painter.restore()
+
+    def editorEvent(self, event, model, option, index) -> bool:  # noqa: N802
+        if event.type() in (QEvent.MouseButtonRelease, QEvent.MouseButtonDblClick):
+            if event.type() == QEvent.MouseButtonDblClick:
+                return False
+            pos = event.position().toPoint() if hasattr(event, "position") else event.pos()
+            if option.rect.contains(pos):
+                state = index.data(Qt.CheckStateRole)
+                new_state = Qt.Unchecked if (state == Qt.Checked or state == 2) else Qt.Checked
+                model.setData(index, new_state, Qt.CheckStateRole)
+                return True
+            return False
+        return super().editorEvent(event, model, option, index)
 
 
 class MainWindow(QMainWindow):
@@ -110,192 +169,434 @@ class MainWindow(QMainWindow):
         self._key_error = ""
 
         self.setWindowTitle("MediaShelf · 影视库整理")
-        self.resize(1360, 820)
+        self.resize(1360, 860)
+        self.setMinimumSize(1080, 700)
         self._build_ui()
         self._verify_key()
 
     # ------------------------------------------------------------------ 界面
     def _build_ui(self) -> None:
         central = QWidget()
+        central.setObjectName("appRoot")
         layout = QVBoxLayout(central)
-        layout.setContentsMargins(14, 12, 14, 10)
-        layout.setSpacing(8)
+        layout.setContentsMargins(22, 18, 22, 12)
+        layout.setSpacing(14)
 
-        # 第一行：目录与主要动作
+        def make_button(text, role, slot, tip=None):
+            btn = QPushButton(text)
+            btn.setProperty("role", role)
+            btn.setCursor(Qt.PointingHandCursor)
+            if tip:
+                btn.setToolTip(tip)
+            btn.clicked.connect(slot)
+            return btn
+
+        # 顶部标题区
+        brand = QLabel("▶")
+        brand.setObjectName("brandMark")
+        brand.setFixedSize(40, 40)
+        brand.setAlignment(Qt.AlignCenter)
+        title = QLabel("MediaShelf")
+        title.setObjectName("appTitle")
+        subtitle = QLabel("影视库整理 · 扫描 · 识别 · 归档")
+        subtitle.setObjectName("appSubtitle")
+        title_box = QVBoxLayout()
+        title_box.setContentsMargins(0, 0, 0, 0)
+        title_box.setSpacing(1)
+        title_box.addWidget(title)
+        title_box.addWidget(subtitle)
+
+        self.key_badge = QPushButton("● TMDB 检测中")
+        self.key_badge.setProperty("role", "statusPill")
+        self.key_badge.setCursor(Qt.PointingHandCursor)
+        self.key_badge.clicked.connect(self.open_settings)
+        self.settings_btn = make_button("设置", "plain", self.open_settings)
+
+        header = QHBoxLayout()
+        header.setSpacing(12)
+        header.addWidget(brand)
+        header.addLayout(title_box)
+        header.addStretch(1)
+        header.addWidget(self.key_badge)
+        header.addWidget(self.settings_btn)
+        layout.addLayout(header)
+
+        # 工具栏卡片：媒体目录与主流程动作
+        toolbar = QFrame()
+        toolbar.setObjectName("card")
+        tlay = QHBoxLayout(toolbar)
+        tlay.setContentsMargins(16, 12, 16, 12)
+        tlay.setSpacing(10)
+
+        dir_caption = QLabel("媒体目录")
+        dir_caption.setObjectName("sectionCaption")
         self.dir_label = QLabel("未选择目录")
         self.dir_label.setObjectName("pathLabel")
         self.dir_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        pick_btn = QPushButton("选择目录")
-        pick_btn.clicked.connect(self.pick_dir)
-        self.scan_btn = QPushButton("扫描")
-        self.scan_btn.clicked.connect(self.scan)
-        self.identify_btn = QPushButton("联网识别")
-        self.identify_btn.clicked.connect(self.identify)
-        self.settings_btn = QPushButton("设置")
-        self.settings_btn.clicked.connect(self.open_settings)
+        self.dir_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.dir_label.setMinimumWidth(160)
+        dir_box = QVBoxLayout()
+        dir_box.setContentsMargins(0, 0, 0, 0)
+        dir_box.setSpacing(2)
+        dir_box.addWidget(dir_caption)
+        dir_box.addWidget(self.dir_label)
+        tlay.addLayout(dir_box, 1)
 
-        # 凭据状态就放在「设置」左边：一眼能看到能不能联网识别，点一下直接进设置
-        self.key_badge = QPushButton("● TMDB 检测中")
-        self.key_badge.setCursor(Qt.PointingHandCursor)
-        self.key_badge.setFlat(True)
-        self.key_badge.clicked.connect(self.open_settings)
+        self.pick_btn = make_button("选择目录", "plain", self.pick_dir)
+        self.scan_btn = make_button("扫描", "prominent", self.scan)
+        self.identify_btn = make_button("联网识别", "tinted", self.identify)
+        self.identify_btn.setEnabled(False)
+        self.preview_btn = make_button("预览并执行", "prominent", self.preview_and_apply)
+        self.preview_btn.setEnabled(False)
+        for btn in (self.pick_btn, self.scan_btn, self.identify_btn, self.preview_btn):
+            tlay.addWidget(btn)
+        layout.addWidget(toolbar)
 
-        row1 = QHBoxLayout()
-        row1.addWidget(QLabel("媒体目录"))
-        row1.addWidget(self.dir_label, 1)
-        for btn in (pick_btn, self.scan_btn, self.identify_btn, self.key_badge, self.settings_btn):
-            row1.addWidget(btn)
-        layout.addLayout(row1)
+        # 统计卡片
+        stats = QHBoxLayout()
+        stats.setSpacing(12)
+        self.stat_total_card, self.stat_total, self.stat_total_cap = self._make_stat_card("视频条目")
+        self.stat_matched_card, self.stat_matched, _ = self._make_stat_card("已匹配")
+        self.stat_review_card, self.stat_review, _ = self._make_stat_card("需人工确认")
+        self.stat_unmatched_card, self.stat_unmatched, _ = self._make_stat_card("无匹配")
+        self.stat_checked_card, self.stat_checked, _ = self._make_stat_card("已勾选")
+        for card in (
+            self.stat_total_card,
+            self.stat_matched_card,
+            self.stat_review_card,
+            self.stat_unmatched_card,
+            self.stat_checked_card,
+        ):
+            stats.addWidget(card, 1)
+        layout.addLayout(stats)
 
-        # 第二行：命名模板
+        # 资源库标题 + 状态筛选
+        list_head = QHBoxLayout()
+        list_head.setSpacing(8)
+        list_title = QLabel("资源库")
+        list_title.setObjectName("sectionTitle")
+        self.list_summary = QLabel("共 0 条")
+        self.list_summary.setObjectName("listSummary")
+        list_head.addWidget(list_title)
+        list_head.addWidget(self.list_summary)
+        list_head.addStretch(1)
+
+        self._filter_value = "all"
+        self.filter_buttons: dict[str, QPushButton] = {}
+        seg = QFrame()
+        seg.setObjectName("segmented")
+        seg_lay = QHBoxLayout(seg)
+        seg_lay.setContentsMargins(2, 2, 2, 2)
+        seg_lay.setSpacing(2)
+        for value, label in (
+            ("all", "全部"),
+            ("matched", "已匹配"),
+            ("review", "需人工确认"),
+            ("unmatched", "无匹配"),
+        ):
+            btn = QPushButton(label)
+            btn.setObjectName("segmentButton")
+            btn.setCheckable(True)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setProperty("filterValue", value)
+            btn.clicked.connect(lambda _checked, v=value: self._set_filter(v))
+            seg_lay.addWidget(btn)
+            self.filter_buttons[value] = btn
+        self.filter_buttons["all"].setChecked(True)
+        list_head.addWidget(seg)
+        layout.addLayout(list_head)
+
+        # 表格卡片
+        self.table_card = QFrame()
+        self.table_card.setObjectName("tableCard")
+        tc_lay = QVBoxLayout(self.table_card)
+        tc_lay.setContentsMargins(6, 6, 6, 6)
+        tc_lay.setSpacing(0)
+
+        self.table = QTableWidget(0, len(COLUMNS))
+        self.table.setHorizontalHeaderLabels(COLUMNS)
+        self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setDefaultSectionSize(40)
+        self.table.setAlternatingRowColors(False)
+        self.table.setShowGrid(False)
+        self.table.setWordWrap(False)
+        self.table.setTextElideMode(Qt.ElideMiddle)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setEditTriggers(
+            QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
+        )
+        self.table.setItemDelegateForColumn(COL_CHECK, CheckBoxDelegate(self.table))
+        header_view = self.table.horizontalHeader()
+        header_view.setFixedHeight(38)
+        header_view.setHighlightSections(False)
+        header_view.setSectionResizeMode(COL_CHECK, QHeaderView.Fixed)
+        self.table.setColumnWidth(COL_CHECK, 38)
+        header_view.setSectionResizeMode(COL_FILE, QHeaderView.Interactive)
+        self.table.setColumnWidth(COL_FILE, 210)
+        header_view.setSectionResizeMode(COL_SIZE, QHeaderView.ResizeToContents)
+        for col in (COL_YEAR, COL_SRC, COL_GROUP):
+            header_view.setSectionResizeMode(col, QHeaderView.ResizeToContents)
+        # 中英文名和新文件名平分剩余宽度：固定宽度会在 125% 缩放或窄窗口下
+        # 把"新文件名"挤成一条缝，正好是最需要看清的一列。
+        for col in (COL_CN, COL_EN, COL_NEW):
+            header_view.setSectionResizeMode(col, QHeaderView.Stretch)
+        self.table.setMinimumWidth(820)
+        header_view.setSectionResizeMode(COL_STATUS, QHeaderView.ResizeToContents)
+        header_view.setSectionResizeMode(COL_TYPE, QHeaderView.ResizeToContents)
+        self.table.itemChanged.connect(self._on_item_changed)
+
+        self.empty_state = QWidget()
+        self.empty_state.setObjectName("emptyState")
+        ev = QVBoxLayout(self.empty_state)
+        ev.setContentsMargins(24, 36, 24, 36)
+        ev.setSpacing(8)
+        ev.setAlignment(Qt.AlignCenter)
+        self.empty_icon = QLabel("▶")
+        self.empty_icon.setObjectName("emptyIcon")
+        self.empty_icon.setFixedSize(56, 56)
+        self.empty_icon.setAlignment(Qt.AlignCenter)
+        self.empty_title = QLabel("还没有影视条目")
+        self.empty_title.setObjectName("emptyTitle")
+        self.empty_title.setAlignment(Qt.AlignCenter)
+        self.empty_sub = QLabel("选择媒体目录后点击「扫描」，识别结果会列在这里。")
+        self.empty_sub.setObjectName("emptySub")
+        self.empty_sub.setAlignment(Qt.AlignCenter)
+        self.empty_sub.setWordWrap(True)
+        ev.addWidget(self.empty_icon, 0, Qt.AlignHCenter)
+        ev.addWidget(self.empty_title)
+        ev.addWidget(self.empty_sub)
+
+        self.table_stack = QStackedWidget()
+        self.table_stack.addWidget(self.table)
+        self.table_stack.addWidget(self.empty_state)
+        tc_lay.addWidget(self.table_stack)
+        layout.addWidget(self.table_card, 1)
+
+        # 整理规则（渐进式披露：默认收起，只显示当前策略摘要）
+        self.rules_card = QFrame()
+        self.rules_card.setObjectName("card")
+        rules_lay = QVBoxLayout(self.rules_card)
+        rules_lay.setContentsMargins(16, 10, 16, 12)
+        rules_lay.setSpacing(10)
+        rules_head = QHBoxLayout()
+        rules_head.setSpacing(8)
+        rules_title = QLabel("整理规则")
+        rules_title.setObjectName("sectionTitle")
+        self.rule_summary = QLabel("")
+        self.rule_summary.setObjectName("ruleSummary")
+        self.rule_summary.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.field_summary = QLabel("")
+        self.field_summary.setObjectName("badgeLabel")
+        self.field_summary.setProperty("tone", "neutral")
+        self.rules_toggle = QPushButton("编辑")
+        self.rules_toggle.setObjectName("collapsibleButton")
+        self.rules_toggle.setCheckable(True)
+        self.rules_toggle.setCursor(Qt.PointingHandCursor)
+        self.rules_toggle.toggled.connect(self._toggle_rules)
+        rules_head.addWidget(rules_title)
+        rules_head.addWidget(self.rule_summary, 1)
+        rules_head.addWidget(self.field_summary)
+        rules_head.addWidget(self.rules_toggle)
+        rules_lay.addLayout(rules_head)
+
+        self.rules_body = QWidget()
+        body_lay = QVBoxLayout(self.rules_body)
+        body_lay.setContentsMargins(0, 0, 0, 0)
+        body_lay.setSpacing(10)
+
         self.preset_combo = QComboBox()
-        self.preset_combo.setMinimumWidth(190)
+        self.preset_combo.setMinimumWidth(160)
         for name, template, _ in cfg.PRESETS:
             self.preset_combo.addItem(name, template)
         self._sync_preset()
         self.preset_combo.currentIndexChanged.connect(self._apply_preset)
 
+        template_label = QLabel("命名模板")
+        template_label.setObjectName("sectionCaption")
         self.template_edit = QLineEdit(self.config.get("template"))
-        self.template_edit.setFont(QFont("Consolas", 10))
+        self.template_edit.setObjectName("templateEdit")
         self.template_edit.textChanged.connect(self.refresh_all_previews)
 
         self.field_combo = QComboBox()
+        self.field_combo.setMinimumWidth(140)
         self.field_combo.addItem("插入字段…", "")
         for token, desc, _example in naming.FIELD_DOCS:
             self.field_combo.addItem(f"{token}  {desc}", token)
         self.field_combo.currentIndexChanged.connect(self._insert_field)
 
-        reset_btn = QPushButton("恢复默认")
-        reset_btn.setFixedWidth(88)
-        reset_btn.clicked.connect(lambda: self.template_edit.setText(cfg.DEFAULT_TEMPLATE))
-
-        row2 = QHBoxLayout()
-        row2.addWidget(QLabel("命名规则"))
-        row2.addWidget(self.preset_combo)
-        row2.addWidget(self.template_edit, 1)
-        row2.addWidget(self.field_combo)
-        row2.addWidget(reset_btn)
-        layout.addLayout(row2)
-
-        # 表格
-        self.table = QTableWidget(0, len(COLUMNS))
-        self.table.setHorizontalHeaderLabels(COLUMNS)
-        self.table.verticalHeader().setVisible(False)
-        self.table.setAlternatingRowColors(True)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.table.setEditTriggers(
-            QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
+        reset_btn = make_button(
+            "恢复默认", "plain", lambda: self.template_edit.setText(cfg.DEFAULT_TEMPLATE)
         )
-        header = self.table.horizontalHeader()
-        header.setSectionResizeMode(COL_CHECK, QHeaderView.Fixed)
-        self.table.setColumnWidth(COL_CHECK, 34)
-        header.setSectionResizeMode(COL_FILE, QHeaderView.Interactive)
-        self.table.setColumnWidth(COL_FILE, 200)
-        header.setSectionResizeMode(COL_SIZE, QHeaderView.ResizeToContents)
-        for col in (COL_YEAR, COL_SRC, COL_GROUP):
-            header.setSectionResizeMode(col, QHeaderView.ResizeToContents)
-        # 中英文名和新文件名平分剩余宽度：固定死宽度会在 125% 缩放或窄窗口下
-        # 把"新文件名"挤成一条缝，正好是最需要看清的一列。
-        for col in (COL_CN, COL_EN, COL_NEW):
-            header.setSectionResizeMode(col, QHeaderView.Stretch)
-        self.table.setMinimumWidth(720)
-        header.setSectionResizeMode(COL_STATUS, QHeaderView.ResizeToContents)
-        header.setSectionResizeMode(COL_TYPE, QHeaderView.ResizeToContents)
-        self.table.itemChanged.connect(self._on_item_changed)
-        layout.addWidget(self.table, 1)
+        preset_label = QLabel("命名预设")
+        preset_label.setObjectName("sectionCaption")
+        row1 = QHBoxLayout()
+        row1.setSpacing(8)
+        row1.addWidget(preset_label)
+        row1.addWidget(self.preset_combo)
+        row1.addWidget(template_label)
+        row1.addWidget(self.template_edit, 1)
+        row1.addWidget(self.field_combo)
+        row1.addWidget(reset_btn)
+        body_lay.addLayout(row1)
 
-        # 选项
-        self.organize_check = QCheckBox("整理到子目录")
+        self.organize_check = AppleSwitch("整理到子目录")
         self.organize_check.setChecked(True)
-        self.category_check = QCheckBox("按类型分类（电影/电视剧/动漫…）")
+        self.category_check = AppleSwitch("按类型分类")
         self.category_check.setChecked(bool(self.config.get("categorize_by_type", True)))
         self.category_check.setToolTip(
             "整理时先归入 电影 / 电视剧 / 动漫 / 综艺 / 电视节目 / 其他。\n"
             "同名跨类型（如 爱情公寓 电视剧+电影）按最早年份的类型归类，"
             "放进「片名 Collection」，其他类型放 Collection/电影 子目录。"
         )
-        self.category_check.toggled.connect(self.refresh_all_previews)
-        self.collection_check = QCheckBox("系列电影归入 Collection")
+        self.collection_check = AppleSwitch("系列电影归入 Collection")
         self.collection_check.setChecked(bool(self.config.get("group_collections", True)))
-        self.nfo_check = QCheckBox("写入 nfo")
+        self.nfo_check = AppleSwitch("写入 nfo")
         self.nfo_check.setChecked(bool(self.config.get("write_nfo", True)))
-        self.image_check = QCheckBox("下载海报")
+        self.image_check = AppleSwitch("下载海报")
         self.image_check.setChecked(bool(self.config.get("download_images", True)))
+
+        row2 = QHBoxLayout()
+        row2.setSpacing(14)
+        for box in (
+            self.organize_check,
+            self.category_check,
+            self.collection_check,
+            self.nfo_check,
+            self.image_check,
+        ):
+            row2.addWidget(box)
+        row2.addStretch(1)
+        body_lay.addLayout(row2)
+        self.rules_body.setVisible(False)
+        rules_lay.addWidget(self.rules_body)
+        layout.addWidget(self.rules_card)
+
+        # 规则变更联动
         self.organize_check.toggled.connect(self.refresh_all_previews)
+        self.organize_check.toggled.connect(self._refresh_rule_summary)
+        for box in (self.category_check, self.collection_check, self.nfo_check, self.image_check):
+            box.toggled.connect(self._refresh_rule_summary)
+        self.preset_combo.currentIndexChanged.connect(self._refresh_rule_summary)
+        self.template_edit.textChanged.connect(self._refresh_rule_summary)
 
-        self.field_summary = QLabel("")
-        self.field_summary.setObjectName("hintLabel")
-        # 数据源状态里可能带错误原因，长文本会把整行撑宽，进而把窗口拉变形。
-        # Ignored 让标签不参与最小宽度计算，超出部分裁掉，全文放 tooltip。
-        self.field_summary.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-
-        # 状态筛选：库一上千行，手工滚着找「无匹配」不现实，按状态一键过滤。
-        # 只隐藏显示行，不影响勾选状态和执行范围。
-        self.filter_combo = QComboBox()
-        self.filter_combo.addItems(["全部状态", "无匹配", "需人工确认", "已匹配"])
-        self.filter_combo.setToolTip(
-            "按识别状态筛选表格显示的行。\n不影响勾选，被隐藏的行仍按勾选状态参与执行。"
+        # 辅助动作
+        self.match_btn = make_button("手动匹配", "tinted", self.manual_match)
+        self.check_all = make_button("全选 / 全不选", "plain", self.toggle_all)
+        self.clean_btn = make_button(
+            "清理空目录",
+            "plain",
+            self.clean_shells,
+            "删掉整理后留下的空文件夹和「空壳待删」目录，不碰正片",
         )
-        self.filter_combo.currentIndexChanged.connect(self._apply_filter)
+        self.nfo_btn = make_button("仅生成 NFO", "plain", self.only_nfo)
+        self.del_nfo_btn = make_button("删除 NFO", "dangerPlain", self.delete_nfo)
+        self.undo_btn = make_button("撤销上次", "plain", self.undo_last)
+        actions = QHBoxLayout()
+        actions.setSpacing(4)
+        actions.addWidget(self.match_btn)
+        actions.addWidget(self.check_all)
+        actions.addWidget(self.clean_btn)
+        actions.addStretch(1)
+        actions.addWidget(self.nfo_btn)
+        actions.addWidget(self.del_nfo_btn)
+        actions.addWidget(self.undo_btn)
+        layout.addLayout(actions)
 
-        row3 = QHBoxLayout()
-        for box in (self.organize_check, self.category_check, self.collection_check, self.nfo_check, self.image_check):
-            row3.addWidget(box)
-        row3.addStretch(1)
-        row3.addWidget(QLabel("筛选"))
-        row3.addWidget(self.filter_combo)
-        row3.addWidget(self.field_summary)
-        layout.addLayout(row3)
+        # 进度与日志卡片
+        self.log_card = QFrame()
+        self.log_card.setObjectName("logCard")
+        log_lay = QVBoxLayout(self.log_card)
+        log_lay.setContentsMargins(16, 10, 16, 12)
+        log_lay.setSpacing(6)
+        log_head = QHBoxLayout()
+        log_head.setSpacing(8)
+        log_title = QLabel("运行日志")
+        log_title.setObjectName("sectionTitle")
+        self.log_toggle = QPushButton("展开")
+        self.log_toggle.setObjectName("collapsibleButton")
+        self.log_toggle.setCursor(Qt.PointingHandCursor)
+        self.log_toggle.clicked.connect(self._toggle_log)
+        log_head.addWidget(log_title)
+        log_head.addStretch(1)
+        log_head.addWidget(self.log_toggle)
+        log_lay.addLayout(log_head)
 
-        # 动作
-        self.preview_btn = QPushButton("预览并执行")
-        self.preview_btn.setObjectName("primaryButton")
-        self.preview_btn.clicked.connect(self.preview_and_apply)
-        self.match_btn = QPushButton("手动匹配")
-        self.match_btn.clicked.connect(self.manual_match)
-        self.nfo_btn = QPushButton("仅生成 NFO")
-        self.nfo_btn.clicked.connect(self.only_nfo)
-        self.del_nfo_btn = QPushButton("删除 NFO")
-        self.del_nfo_btn.clicked.connect(self.delete_nfo)
-        self.undo_btn = QPushButton("撤销上次")
-        self.undo_btn.clicked.connect(self.undo_last)
-        check_all = QPushButton("全选/全不选")
-        check_all.clicked.connect(self.toggle_all)
-        self.clean_btn = QPushButton("清理空目录")
-        self.clean_btn.setToolTip("删掉整理后留下的空文件夹和「空壳待删」目录，不碰正片")
-        self.clean_btn.clicked.connect(self.clean_shells)
-
-        row4 = QHBoxLayout()
-        for btn in (self.preview_btn, self.match_btn, self.nfo_btn, check_all, self.clean_btn):
-            row4.addWidget(btn)
-        row4.addStretch(1)
-        for btn in (self.del_nfo_btn, self.undo_btn):
-            row4.addWidget(btn)
-        layout.addLayout(row4)
-
-        # 进度与日志
         self.progress = QProgressBar()
-        self.progress.setTextVisible(True)
+        self.progress.setObjectName("thinProgress")
+        self.progress.setTextVisible(False)
         self.progress.setFixedHeight(6)
         self.progress.setRange(0, 1)
         self.progress.setValue(0)
-        layout.addWidget(self.progress)
+        log_lay.addWidget(self.progress)
 
         self.log_view = QPlainTextEdit()
+        self.log_view.setObjectName("logView")
         self.log_view.setReadOnly(True)
         self.log_view.setMaximumBlockCount(2000)
-        self.log_view.setFixedHeight(118)
-        self.log_view.setFont(QFont("Consolas", 9))
+        self.log_view.setFixedHeight(96)
+        self.log_view.setVisible(False)
+        self.progress.setVisible(False)
         # 长 URL 在 Qt 里不会自动断行（只在空白处折），会把整个窗口的
         # 最小宽度顶到屏幕外。关掉自动换行、关掉横向滚动条，写入时自己折。
         self.log_view.setLineWrapMode(QPlainTextEdit.NoWrap)
         self.log_view.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.log_view.setMinimumWidth(120)
-        layout.addWidget(self.log_view)
+        log_lay.addWidget(self.log_view)
+        layout.addWidget(self.log_card)
 
         self.setCentralWidget(central)
         self.setStatusBar(QStatusBar())
         self._status("就绪")
+
+        # 菜单栏：桌面端标准入口，工具栏里的每个命令这里都能找到
+        file_menu = self.menuBar().addMenu("文件")
+        act_pick = QAction("选择目录…", self)
+        act_pick.setShortcut(QKeySequence("Ctrl+O"))
+        act_pick.triggered.connect(self.pick_dir)
+        file_menu.addAction(act_pick)
+        act_scan = QAction("扫描", self)
+        act_scan.setShortcut(QKeySequence("F5"))
+        act_scan.triggered.connect(self.scan)
+        file_menu.addAction(act_scan)
+        act_identify = QAction("联网识别", self)
+        act_identify.setShortcut(QKeySequence("F6"))
+        act_identify.triggered.connect(self.identify)
+        file_menu.addAction(act_identify)
+        file_menu.addSeparator()
+        act_settings = QAction("设置…", self)
+        act_settings.setShortcut(QKeySequence("Ctrl+,"))
+        act_settings.triggered.connect(self.open_settings)
+        file_menu.addAction(act_settings)
+        file_menu.addSeparator()
+        act_quit = QAction("退出", self)
+        act_quit.setShortcut(QKeySequence("Ctrl+Q"))
+        act_quit.triggered.connect(self.close)
+        file_menu.addAction(act_quit)
+
+        organize_menu = self.menuBar().addMenu("整理")
+        act_preview = QAction("预览并执行", self)
+        act_preview.setShortcut(QKeySequence("Ctrl+Return"))
+        act_preview.triggered.connect(self.preview_and_apply)
+        organize_menu.addAction(act_preview)
+        act_match = QAction("手动匹配", self)
+        act_match.triggered.connect(self.manual_match)
+        organize_menu.addAction(act_match)
+        act_nfo = QAction("仅生成 NFO", self)
+        act_nfo.triggered.connect(self.only_nfo)
+        organize_menu.addAction(act_nfo)
+        act_check_all = QAction("全选 / 全不选", self)
+        act_check_all.triggered.connect(self.toggle_all)
+        organize_menu.addAction(act_check_all)
+        act_clean = QAction("清理空目录", self)
+        act_clean.triggered.connect(self.clean_shells)
+        organize_menu.addAction(act_clean)
+        organize_menu.addSeparator()
+        act_del_nfo = QAction("删除 NFO", self)
+        act_del_nfo.triggered.connect(self.delete_nfo)
+        organize_menu.addAction(act_del_nfo)
+        act_undo = QAction("撤销上次", self)
+        act_undo.triggered.connect(self.undo_last)
+        organize_menu.addAction(act_undo)
 
         menu = self.menuBar().addMenu("工具")
         act_log = QAction("打开日志目录", self)
@@ -307,6 +608,116 @@ class MainWindow(QMainWindow):
 
         if self.root:
             self.dir_label.setText(str(self.root))
+            self.dir_label.setToolTip(str(self.root))
+        self._refresh_rule_summary()
+        self._refresh_stats()
+        self._show_empty()
+
+    # ------------------------------------------------------------------ 界面辅助
+    def _make_stat_card(self, caption: str):
+        card = QFrame()
+        card.setObjectName("statCard")
+        card.setMinimumHeight(82)
+        card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(16, 12, 16, 12)
+        lay.setSpacing(2)
+        value = QLabel("0")
+        value.setObjectName("statValue")
+        cap = QLabel(caption)
+        cap.setObjectName("statCaption")
+        lay.addWidget(value)
+        lay.addWidget(cap)
+        return card, value, cap
+
+    def _set_role(self, button: QPushButton, role: str) -> None:
+        ui_theme.set_property(button, "role", role)
+
+    def _set_tone(self, label: QLabel, tone: str) -> None:
+        ui_theme.set_property(label, "tone", tone)
+
+    def _set_filter(self, value: str) -> None:
+        self._filter_value = value
+        for key, btn in self.filter_buttons.items():
+            btn.setChecked(key == value)
+        self._apply_filter()
+
+    def _show_empty(
+        self,
+        title: str = "还没有影视条目",
+        sub: str = "选择媒体目录后点击「扫描」，识别结果会列在这里。",
+    ) -> None:
+        self.empty_title.setText(title)
+        self.empty_sub.setText(sub)
+        self.table_stack.setCurrentWidget(self.empty_state)
+
+    def _refresh_stats(self) -> None:
+        total = len(self.records)
+        total_size = 0
+        matched = review = unmatched = checked = 0
+        for record in self.records:
+            status = str(record.get("status", "待识别"))
+            total_size += int(record.get("size", 0) or 0)
+            if record.get("checked", True):
+                checked += 1
+            if status in ("已匹配", "手动指定"):
+                matched += 1
+            elif status == "需人工确认":
+                review += 1
+            elif status in ("待识别", "探测中…", ""):
+                pass
+            elif status.startswith("无匹配") or status in (
+                "无搜索结果",
+                "网络错误",
+                "Key 无效",
+                "识别出错",
+            ):
+                unmatched += 1
+        self.stat_total.setText(str(total))
+        self.stat_total_cap.setText(
+            f"视频条目 · {_human_size(total_size)}" if total_size > 0 else "视频条目"
+        )
+        self.stat_matched.setText(str(matched))
+        self.stat_review.setText(str(review))
+        self.stat_unmatched.setText(str(unmatched))
+        self.stat_checked.setText(str(checked))
+        self._set_tone(self.stat_matched, "success" if matched else "")
+        self._set_tone(self.stat_review, "warn" if review else "")
+        self._set_tone(self.stat_unmatched, "danger" if unmatched else "")
+
+    def _refresh_rule_summary(self) -> None:
+        if not hasattr(self, "rule_summary"):
+            return
+        parts = [self.preset_combo.currentText() or "自定义"]
+        if self.organize_check.isChecked():
+            parts.append("归档到子目录")
+            if self.category_check.isChecked():
+                parts.append("按类型分类")
+        if self.collection_check.isChecked():
+            parts.append("系列归入 Collection")
+        if self.nfo_check.isChecked():
+            parts.append("写入 NFO")
+        if self.image_check.isChecked():
+            parts.append("下载海报")
+        text = " · ".join(parts)
+        self.rule_summary.setText(text)
+        self.rule_summary.setToolTip(f"{text}\n{self.template_edit.text()}")
+
+    def _toggle_rules(self, expanded: bool) -> None:
+        self.rules_body.setVisible(expanded)
+        self.rules_toggle.setText("完成" if expanded else "编辑")
+
+    def _toggle_log(self) -> None:
+        visible = not self.log_view.isVisible()
+        self.log_view.setVisible(visible)
+        self.progress.setVisible(visible)
+        self.log_toggle.setText("收起" if visible else "展开")
+
+    def _refresh_action_styles(self) -> None:
+        has_records = bool(self.records)
+        self._set_role(self.scan_btn, "tinted" if has_records else "prominent")
+        self.preview_btn.setEnabled(has_records)
+        self.identify_btn.setEnabled(has_records)
 
     # ------------------------------------------------------------------ 状态
     def _status(self, text: str) -> None:
@@ -321,44 +732,43 @@ class MainWindow(QMainWindow):
 
     def _refresh_key_state(self) -> None:
         key = self.config.get("tmdb_key", "").strip()
-        self.identify_btn.setEnabled(True)
         self.identify_btn.setToolTip(
             "使用 TMDB 抓取完整元数据"
             if key
             else "未配置 TMDB，使用 Wikidata 兜底（只有中英文名/年份）"
         )
 
-        # 工具栏徽标：这是给用户看的主状态
+        # 顶部状态胶囊：一眼能看到能不能联网识别，点一下直接进设置
         if not key:
-            badge, color = "● TMDB 未配置", "#6e7781"
+            badge, tone = "● TMDB 未配置", "neutral"
             tip = "没有凭据，联网识别会退回 Wikidata（只有中英文名和年份）。点这里配置。"
         elif self._key_state == "ok":
-            badge, color = "● TMDB 已连接", "#1a7f37"
+            badge, tone = "● TMDB 已连接", "success"
             tip = "凭据验证通过，可正常抓取元数据"
         elif self._key_state == "fail":
-            badge, color = "● TMDB 不可用", "#cf222e"
+            badge, tone = "● TMDB 不可用", "danger"
             tip = self._key_error or "凭据验证失败，点这里重新测试"
         elif self._key_state == "checking":
-            badge, color = "● TMDB 验证中", "#9a6700"
+            badge, tone = "● TMDB 验证中", "warn"
             tip = "正在连接 TMDB…"
         else:
-            badge, color = "● TMDB 未验证", "#6e7781"
+            badge, tone = "● TMDB 未验证", "neutral"
             tip = "点这里打开设置并测试凭据"
         self.key_badge.setText(badge)
-        self.key_badge.setStyleSheet(
-            f"QPushButton {{ color: {color}; border: none; background: transparent;"
-            " padding: 2px 6px; }"
-            f"QPushButton:hover {{ color: {color}; text-decoration: underline; }}"
-        )
+        ui_theme.set_property(self.key_badge, "tone", tone)
         self.key_badge.setToolTip(_wrap_text(tip)[0])
 
         ffprobe = cfg.find_ffprobe(self.config.get("ffprobe", ""))
-        summary = f"ffprobe: {'已找到' if ffprobe else '未找到'}"
-        if not ffprobe:
-            summary += "（影响分辨率/编码探测，可用 winget install Gyan.FFmpeg 安装）"
-        self.field_summary.setText(summary)
-        self.field_summary.setToolTip(summary)
-        self.field_summary.setStyleSheet("" if ffprobe else "color: #cf222e;")
+        if ffprobe:
+            self.field_summary.setText("ffprobe 可用")
+            ui_theme.set_property(self.field_summary, "tone", "success")
+            self.field_summary.setToolTip("已找到 ffprobe，可探测分辨率与编码信息")
+        else:
+            self.field_summary.setText("ffprobe 未找到")
+            ui_theme.set_property(self.field_summary, "tone", "danger")
+            self.field_summary.setToolTip(
+                "未找到 ffprobe，影响分辨率/编码探测，可用 winget install Gyan.FFmpeg 安装"
+            )
 
     def _verify_key(self) -> None:
         """启动和改完设置时验一次凭据，把结果显示在界面右下角。"""
@@ -387,6 +797,7 @@ class MainWindow(QMainWindow):
         if path:
             self.root = Path(path)
             self.dir_label.setText(path)
+            self.dir_label.setToolTip(path)
             self.config.set("last_dir", path)
             self.config.save()
             self.log(f"媒体目录：{path}")
@@ -409,8 +820,13 @@ class MainWindow(QMainWindow):
 
         self.records.clear()
         self.table.setRowCount(0)
-        # 新扫描的行全是「待识别」，旧筛选会把整表藏光，归位到「全部状态」
-        self.filter_combo.setCurrentIndex(0)
+        # 新扫描的行全是「待识别」，旧筛选会把整表藏光，归位到「全部」
+        self._set_filter("all")
+        self.preview_btn.setEnabled(False)
+        self.identify_btn.setEnabled(False)
+        self._set_role(self.scan_btn, "prominent")
+        self._refresh_stats()
+        self._show_empty("正在扫描…", "正在读取视频文件信息，完成后会自动填充列表。")
         self.log(f"开始扫描 {self.root}")
         self.progress.setRange(0, 0)
 
@@ -427,13 +843,14 @@ class MainWindow(QMainWindow):
         self.worker.start()
 
     def _add_record(self, record: dict) -> None:
+        record.setdefault("checked", True)
         self.records.append(record)
         row = self.table.rowCount()
         self.table.insertRow(row)
         self._loading = True
         check = QTableWidgetItem()
         check.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable)
-        check.setCheckState(Qt.Checked)
+        check.setCheckState(Qt.Checked if record.get("checked", True) else Qt.Unchecked)
         self.table.setItem(row, COL_CHECK, check)
 
         name_item = QTableWidgetItem(Path(record["path"]).name)
@@ -460,15 +877,15 @@ class MainWindow(QMainWindow):
         status_text = record.get("status", "待识别")
         status = QTableWidgetItem(_status_label(record, status_text))
         status.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
-        color = STATUS_COLORS.get(status_text)
-        if color:
-            status.setForeground(QColor(color))
+        status.setForeground(_status_color(status_text))
         self.table.setItem(row, COL_STATUS, status)
         kind_label = {"tv": "剧集", "special": "特别篇"}.get(record.get("kind"), "电影")
         kind_item = QTableWidgetItem(kind_label)
         kind_item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+        kind_item.setForeground(QColor(ui_theme.token("label2")))
         self.table.setItem(row, COL_TYPE, kind_item)
         self._loading = False
+        self.table_stack.setCurrentWidget(self.table)
 
         self.refresh_preview(row)
         self._apply_filter()
@@ -486,10 +903,9 @@ class MainWindow(QMainWindow):
             {"tv": "剧集", "special": "特别篇"}.get(record.get("kind"), "电影")
         )
         status_item = self.table.item(index, COL_STATUS)
-        status_item.setText(record.get("status", "待识别"))
-        color = STATUS_COLORS.get(record.get("status", ""))
-        if color:
-            status_item.setForeground(QColor(color))
+        status_text = record.get("status", "待识别")
+        status_item.setText(status_text)
+        status_item.setForeground(_status_color(status_text))
         self._loading = False
         self.refresh_preview(index)
         self._apply_filter()
@@ -500,6 +916,15 @@ class MainWindow(QMainWindow):
         self.log(f"扫描完成，共 {count} 个视频文件")
         self._status(f"扫描完成：{count} 个文件")
         self.refresh_all_previews()
+        self._refresh_stats()
+        if count == 0:
+            self._show_empty(
+                "没有找到视频文件",
+                "检查媒体目录是否正确，或确认目录里包含受支持的视频格式。",
+            )
+        else:
+            self.table_stack.setCurrentWidget(self.table)
+        self._refresh_action_styles()
         if getattr(self, "_pending_clean", False):
             self._pending_clean = False
             self.clean_shells(auto=True)
@@ -538,6 +963,7 @@ class MainWindow(QMainWindow):
 
         self.log("开始联网识别…")
         self.identify_btn.setEnabled(False)
+        self.preview_btn.setEnabled(False)
         self.progress.setRange(0, len(self.records))
         self.worker = IdentifyWorker(client, self.records)
         self.worker.progress.connect(self._on_progress)
@@ -569,9 +995,7 @@ class MainWindow(QMainWindow):
             self.table.item(index, COL_YEAR).setText(str(meta.get("year") or ""))
         status_item = self.table.item(index, COL_STATUS)
         status_item.setText(_status_label(record, status))
-        color = STATUS_COLORS.get(status)
-        if color:
-            status_item.setForeground(QColor(color))
+        status_item.setForeground(_status_color(status))
         self._loading = False
         self.refresh_preview(index)
         self._apply_filter()
@@ -579,7 +1003,7 @@ class MainWindow(QMainWindow):
     def _identify_done(self, matched: int, pending: int) -> None:
         self.progress.setRange(0, 1)
         self.progress.setValue(1)
-        self.identify_btn.setEnabled(True)
+        self._refresh_action_styles()
         self.log(f"识别完成：已匹配 {matched} 部，未匹配 {pending} 部")
         self._status(f"识别完成：{matched} 部匹配，{pending} 部未匹配")
         self.refresh_all_previews()
@@ -607,20 +1031,32 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ 表格
     def _apply_filter(self) -> None:
         """按状态列筛选显示行（仅隐藏，不动数据和勾选）。"""
-        want = self.filter_combo.currentText()
+        want = getattr(self, "_filter_value", "all")
+        visible = 0
         for row in range(self.table.rowCount()):
             item = self.table.item(row, COL_STATUS)
             text = item.text() if item else ""
-            if want == "全部状态":
+            if want == "all":
                 show = True
-            elif want == "无匹配":
+            elif want == "unmatched":
                 show = "无匹配" in text
-            elif want == "需人工确认":
+            elif want == "review":
                 show = "需人工确认" in text
             else:  # 已匹配
                 # 「无匹配」「需人工确认」里也含「匹配」二字，要排除掉
                 show = "已匹配" in text and "需人工确认" not in text
             self.table.setRowHidden(row, not show)
+            if show:
+                visible += 1
+        self._refresh_stats()
+        if hasattr(self, "list_summary"):
+            checked = sum(1 for record in self.records if record.get("checked", True))
+            if not self.records:
+                self.list_summary.setText("共 0 条")
+            else:
+                self.list_summary.setText(
+                    f"共 {len(self.records)} 条 · 当前显示 {visible} 条 · 已勾选 {checked} 条"
+                )
 
     def _on_item_changed(self, item: QTableWidgetItem) -> None:
         if self._loading:
@@ -632,6 +1068,7 @@ class MainWindow(QMainWindow):
 
         if col == COL_CHECK:
             record["checked"] = item.checkState() == Qt.Checked
+            self._apply_filter()
             return
 
         if col in EDIT_FIELDS:
@@ -646,9 +1083,11 @@ class MainWindow(QMainWindow):
                 status_item = self.table.item(row, COL_STATUS)
                 self._loading = True
                 status_item.setText("手动指定")
-                status_item.setForeground(QColor(STATUS_COLORS["手动指定"]))
+                status_item.setForeground(_status_color("手动指定"))
                 self._loading = False
             self.refresh_preview(row)
+            if col in (COL_CN, COL_EN, COL_YEAR):
+                self._apply_filter()
 
     def _compute_category_map(self) -> dict[str, tuple[str, str]]:
         """按当前记录的片名目录计算分类归档映射（用于预览显示）。"""
@@ -733,6 +1172,7 @@ class MainWindow(QMainWindow):
             if row < len(self.records):
                 self.records[row]["checked"] = any_off
         self._loading = False
+        self._apply_filter()
 
     # ------------------------------------------------------------------ 匹配
     def manual_match(self) -> None:
@@ -761,9 +1201,10 @@ class MainWindow(QMainWindow):
             self.table.item(row, COL_YEAR).setText(str(meta.get("year", "")))
             item = self.table.item(row, COL_STATUS)
             item.setText("手动指定")
-            item.setForeground(QColor(STATUS_COLORS["手动指定"]))
+            item.setForeground(_status_color("手动指定"))
             self._loading = False
             self.refresh_preview(row)
+        self._apply_filter()
         self.log(f"手动匹配：{dialog.meta.get('cn')} ({dialog.meta.get('year')})")
 
     # ------------------------------------------------------------------ 执行
@@ -1118,6 +1559,7 @@ def _demo_fill(window: MainWindow) -> None:
     ]
     window.root = Path("N:/电影")
     window.dir_label.setText("N:\\电影")
+    window.dir_label.setToolTip("N:\\电影")
     for index, (name, cn, en, year, res, src, hdr, _audio, group) in enumerate(samples):
         probe = ProbeResult(path=name)
         probe.width = 3840 if res == "2160p" else 1920
@@ -1149,4 +1591,6 @@ def _demo_fill(window: MainWindow) -> None:
         }
         window._add_record(record)
         window._apply_meta(index, record["meta"], record["status"])
+    window._refresh_stats()
+    window._refresh_action_styles()
     window.log("演示数据已载入（未连接 TMDB）")

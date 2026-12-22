@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -30,6 +31,8 @@ from PySide6.QtWidgets import (
 from .. import config as cfg
 from ..organizer import Op
 from ..tmdb import TMDBClient
+from . import theme as ui_theme
+from .theme import AppleSwitch
 
 
 class SettingsDialog(QDialog):
@@ -37,7 +40,12 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.config = config
         self.setWindowTitle("设置")
-        self.setMinimumWidth(620)
+        self.setMinimumWidth(640)
+
+        heading = QLabel("设置")
+        heading.setObjectName("dialogTitle")
+        heading_sub = QLabel("TMDB 凭据、ffprobe 与整理时的写入偏好")
+        heading_sub.setObjectName("dialogSubtitle")
 
         self.key_edit = QLineEdit(config.get("tmdb_key", ""))
         self.key_edit.setEchoMode(QLineEdit.Password)
@@ -89,14 +97,16 @@ class SettingsDialog(QDialog):
         index = self.lang_combo.findData(current)
         self.lang_combo.setCurrentIndex(index if index >= 0 else 0)
 
-        self.images_check = QCheckBox("写入 nfo 时同步下载 poster.jpg / fanart.jpg")
+        self.images_check = AppleSwitch("写入 nfo 时同步下载 poster.jpg / fanart.jpg")
         self.images_check.setChecked(bool(config.get("download_images", True)))
-        self.nfo_check = QCheckBox("整理时自动写入 nfo")
+        self.nfo_check = AppleSwitch("整理时自动写入 nfo")
         self.nfo_check.setChecked(bool(config.get("write_nfo", True)))
-        self.backup_check = QCheckBox("删除 nfo 前先备份到 _nfo_backup")
+        self.backup_check = AppleSwitch("删除 nfo 前先备份到 _nfo_backup")
         self.backup_check.setChecked(bool(config.get("keep_nfo_backup", True)))
 
         form = QFormLayout()
+        form.setHorizontalSpacing(16)
+        form.setVerticalSpacing(10)
         form.addRow("TMDB 凭据", key_row)
         form.addRow("", test_row)
         form.addRow("ffprobe", probe_row)
@@ -104,6 +114,12 @@ class SettingsDialog(QDialog):
         form.addRow("", self.images_check)
         form.addRow("", self.nfo_check)
         form.addRow("", self.backup_check)
+
+        form_card = QFrame()
+        form_card.setObjectName("card")
+        form_card_lay = QVBoxLayout(form_card)
+        form_card_lay.setContentsMargins(16, 14, 16, 14)
+        form_card_lay.addLayout(form)
 
         tip = QLabel(
             "免费获取凭据：themoviedb.org → 设置 → API → 申请开发者 Key（约 1 分钟）。\n"
@@ -113,13 +129,21 @@ class SettingsDialog(QDialog):
         tip.setWordWrap(True)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.button(QDialogButtonBox.Ok).setText("确定")
-        buttons.button(QDialogButtonBox.Cancel).setText("取消")
+        ok_btn = buttons.button(QDialogButtonBox.Ok)
+        cancel_btn = buttons.button(QDialogButtonBox.Cancel)
+        ok_btn.setText("保存设置")
+        ok_btn.setProperty("role", "prominent")
+        cancel_btn.setText("取消")
+        cancel_btn.setProperty("role", "plain")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
 
         layout = QVBoxLayout(self)
-        layout.addLayout(form)
+        layout.setContentsMargins(22, 20, 22, 18)
+        layout.setSpacing(12)
+        layout.addWidget(heading)
+        layout.addWidget(heading_sub)
+        layout.addWidget(form_card)
         layout.addWidget(tip)
         layout.addStretch(1)
         layout.addWidget(buttons)
@@ -146,10 +170,14 @@ class SettingsDialog(QDialog):
         self.test_label.setStyleSheet("")
 
     def _set_test_state(self, state: str, text: str) -> None:
-        colors = {"ok": "#1a7f37", "fail": "#cf222e", "checking": "#9a6700"}
+        tones = {
+            "ok": ui_theme.token("success"),
+            "fail": ui_theme.token("danger"),
+            "checking": ui_theme.token("warn"),
+        }
         prefix = {"ok": "✓ ", "fail": "✗ ", "checking": ""}.get(state, "")
         self.test_label.setText(prefix + text)
-        self.test_label.setStyleSheet(f"color: {colors[state]};" if state in colors else "")
+        self.test_label.setStyleSheet(f"color: {tones[state]};" if state in tones else "")
 
     def _test(self) -> None:
         from .workers import KeyCheckWorker
@@ -197,37 +225,54 @@ class MatchDialog(QDialog):
         self.client = client
         self.meta: dict | None = None
         self.setWindowTitle("手动匹配")
-        self.resize(720, 460)
+        self.resize(720, 480)
+
+        heading = QLabel("手动匹配")
+        heading.setObjectName("dialogTitle")
+        heading_sub = QLabel("搜索 TMDB / Wikidata，选出正确的那一条；可对多行同时应用")
+        heading_sub.setObjectName("dialogSubtitle")
 
         self.query_edit = QLineEdit(query)
         self.year_edit = QLineEdit(year)
-        self.year_edit.setFixedWidth(80)
+        self.year_edit.setFixedWidth(82)
         self.year_edit.setPlaceholderText("年份")
         search_btn = QPushButton("搜索")
+        search_btn.setProperty("role", "prominent")
         search_btn.setDefault(True)
         search_btn.clicked.connect(self._search)
 
+        query_label = QLabel("片名")
+        query_label.setObjectName("sectionCaption")
         row = QHBoxLayout()
-        row.addWidget(QLabel("片名"))
+        row.setSpacing(8)
+        row.addWidget(query_label)
         row.addWidget(self.query_edit, 1)
         row.addWidget(self.year_edit)
         row.addWidget(search_btn)
 
         self.list = QListWidget()
         self.list.itemDoubleClicked.connect(lambda _: self._accept())
-        self.list.setAlternatingRowColors(True)
+        self.list.setAlternatingRowColors(False)
 
         self.info = QLabel("输入片名后回车或点搜索")
         self.info.setObjectName("hintLabel")
         self.info.setWordWrap(True)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.button(QDialogButtonBox.Ok).setText("使用选中项")
-        buttons.button(QDialogButtonBox.Cancel).setText("取消")
+        ok_btn = buttons.button(QDialogButtonBox.Ok)
+        cancel_btn = buttons.button(QDialogButtonBox.Cancel)
+        ok_btn.setText("使用选中项")
+        ok_btn.setProperty("role", "prominent")
+        cancel_btn.setText("取消")
+        cancel_btn.setProperty("role", "plain")
         buttons.accepted.connect(self._accept)
         buttons.rejected.connect(self.reject)
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 20, 22, 18)
+        layout.setSpacing(12)
+        layout.addWidget(heading)
+        layout.addWidget(heading_sub)
         layout.addLayout(row)
         layout.addWidget(self.list, 1)
         layout.addWidget(self.info)
@@ -353,7 +398,13 @@ class PreviewDialog(QDialog):
         if skipped:
             parts.append(f"不动 {skipped}")
         label = QLabel("　·　".join(parts))
-        label.setObjectName("titleLabel")
+        label.setObjectName("ruleSummary")
+        label.setWordWrap(True)
+
+        heading = QLabel("执行计划预览")
+        heading.setObjectName("dialogTitle")
+        heading_sub = QLabel("只做同盘改名，不复制数据；确认后按左侧勾选范围执行")
+        heading_sub.setObjectName("dialogSubtitle")
 
         self.search = QLineEdit()
         self.search.setPlaceholderText("搜索片名、路径或备注…")
@@ -365,11 +416,12 @@ class PreviewDialog(QDialog):
         self.table.verticalHeader().setVisible(False)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.table.setAlternatingRowColors(True)
+        self.table.setAlternatingRowColors(False)
+        self.table.setShowGrid(False)
+        self.table.verticalHeader().setDefaultSectionSize(38)
         # 路径很长，允许换行会把行高撑成两三行，一屏就看不了几部
         self.table.setWordWrap(False)
         self.table.setTextElideMode(Qt.ElideMiddle)
-        self.table.verticalHeader().setDefaultSectionSize(26)
         self._haystack: list[str] = []
 
         for index, row in enumerate(self.plan):
@@ -414,12 +466,20 @@ class PreviewDialog(QDialog):
         hint.setObjectName("hintLabel")
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.button(QDialogButtonBox.Ok).setText("执行")
-        buttons.button(QDialogButtonBox.Cancel).setText("取消")
+        ok_btn = buttons.button(QDialogButtonBox.Ok)
+        cancel_btn = buttons.button(QDialogButtonBox.Cancel)
+        ok_btn.setText("执行")
+        ok_btn.setProperty("role", "prominent")
+        cancel_btn.setText("取消")
+        cancel_btn.setProperty("role", "plain")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 20, 22, 18)
+        layout.setSpacing(12)
+        layout.addWidget(heading)
+        layout.addWidget(heading_sub)
         layout.addWidget(label)
         layout.addWidget(self.search)
         layout.addWidget(self.table, 1)
@@ -479,6 +539,9 @@ class ResidualDialog(QDialog):
         move_btn = QPushButton("一起移到新目录")
         delete_btn = QPushButton("删除这些文件")
         keep_btn = QPushButton("保留不动")
+        move_btn.setProperty("role", "prominent")
+        delete_btn.setProperty("role", "dangerTinted")
+        keep_btn.setProperty("role", "plain")
         move_btn.clicked.connect(self._choose_move)
         delete_btn.clicked.connect(self._choose_delete)
         keep_btn.clicked.connect(self.reject)
@@ -490,6 +553,8 @@ class ResidualDialog(QDialog):
         buttons.addWidget(delete_btn)
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 20, 22, 18)
+        layout.setSpacing(10)
         layout.addWidget(title)
         layout.addWidget(hint)
         layout.addWidget(self.list, 1)
@@ -589,12 +654,15 @@ class ShellDialog(QDialog):
 
         all_btn = QPushButton("全选")
         none_btn = QPushButton("全不选")
+        all_btn.setProperty("role", "plain")
+        none_btn.setProperty("role", "plain")
         all_btn.clicked.connect(lambda: self._set_all(Qt.Checked))
         none_btn.clicked.connect(lambda: self._set_all(Qt.Unchecked))
 
         cancel_btn = QPushButton("取消")
         delete_btn = QPushButton(f"删除这 {len(candidates)} 个目录")
-        delete_btn.setObjectName("primaryButton")
+        delete_btn.setProperty("role", "dangerTinted")
+        cancel_btn.setProperty("role", "plain")
         cancel_btn.clicked.connect(self.reject)
         delete_btn.clicked.connect(self._confirm)
 
@@ -606,6 +674,8 @@ class ShellDialog(QDialog):
         buttons.addWidget(delete_btn)
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 20, 22, 18)
+        layout.setSpacing(10)
         layout.addWidget(title)
         layout.addWidget(hint)
         layout.addWidget(self.list, 1)
