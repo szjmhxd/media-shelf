@@ -70,6 +70,11 @@ def main(argv: list[str] | None = None) -> int:
     app = QApplication(sys.argv[:1])
     app.setApplicationName(APP_NAME)
     app.setApplicationVersion(APP_VERSION)
+    logo = Path(__file__).resolve().parent / "ui" / "assets" / "logo.png"
+    if logo.exists():
+        from PySide6.QtGui import QIcon
+
+        app.setWindowIcon(QIcon(str(logo)))
     _install_crash_handler()
 
     from .ui import theme

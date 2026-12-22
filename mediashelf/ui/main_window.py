@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt
-from PySide6.QtGui import QAction, QColor, QKeySequence, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QAction, QColor, QKeySequence, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -51,6 +51,15 @@ from .workers import (
     KeyCheckWorker,
     ScanWorker,
 )
+
+def _brand_pixmap(size: int) -> QPixmap:
+    """加载界面品牌标记；源文件缺失时由调用方退回文字占位。"""
+    logo = Path(__file__).resolve().parent / "assets" / "logo.png"
+    pixmap = QPixmap(str(logo))
+    if pixmap.isNull():
+        return pixmap
+    return pixmap.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+
 
 COLUMNS = [
     "",
@@ -192,10 +201,15 @@ class MainWindow(QMainWindow):
             return btn
 
         # 顶部标题区
-        brand = QLabel("▶")
+        brand = QLabel()
         brand.setObjectName("brandMark")
         brand.setFixedSize(40, 40)
         brand.setAlignment(Qt.AlignCenter)
+        brand_pixmap = _brand_pixmap(38)
+        if brand_pixmap.isNull():
+            brand.setText("▶")
+        else:
+            brand.setPixmap(brand_pixmap)
         title = QLabel("MediaShelf")
         title.setObjectName("appTitle")
         subtitle = QLabel("影视库整理 · 扫描 · 识别 · 归档")
@@ -351,10 +365,15 @@ class MainWindow(QMainWindow):
         ev.setContentsMargins(24, 36, 24, 36)
         ev.setSpacing(8)
         ev.setAlignment(Qt.AlignCenter)
-        self.empty_icon = QLabel("▶")
+        self.empty_icon = QLabel()
         self.empty_icon.setObjectName("emptyIcon")
         self.empty_icon.setFixedSize(56, 56)
         self.empty_icon.setAlignment(Qt.AlignCenter)
+        empty_pixmap = _brand_pixmap(36)
+        if empty_pixmap.isNull():
+            self.empty_icon.setText("▶")
+        else:
+            self.empty_icon.setPixmap(empty_pixmap)
         self.empty_title = QLabel("还没有影视条目")
         self.empty_title.setObjectName("emptyTitle")
         self.empty_title.setAlignment(Qt.AlignCenter)

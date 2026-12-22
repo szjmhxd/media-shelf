@@ -21,11 +21,7 @@ QLabel {
 
 /* ---------- 标题与说明 ---------- */
 QLabel#brandMark {
-    background: {{brand}};
-    color: #ffffff;
-    border-radius: 11px;
-    font-size: 17px;
-    font-weight: 700;
+    background: transparent;
 }
 QLabel#appTitle {
     font-size: 22px;
@@ -343,10 +339,7 @@ QTableCornerButton::section {
 QWidget#emptyState { background: transparent; }
 QLabel#emptyIcon {
     background: {{accentTint}};
-    color: {{accent}};
     border-radius: 18px;
-    font-size: 22px;
-    font-weight: 700;
 }
 QLabel#emptyTitle {
     font-size: 15px;

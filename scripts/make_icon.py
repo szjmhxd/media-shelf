@@ -1,81 +1,86 @@
-"""生成应用图标 assets/icon.ico（多尺寸），供打包与仓库使用。"""
+"""由 assets/icon.svg 生成应用图标（多尺寸 ico / 1024 png）与界面品牌标记。"""
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PIL import Image
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter
+from PySide6.QtSvg import QSvgRenderer
 
 MASTER = 1024
-OUT = Path(__file__).resolve().parents[1] / "assets"
-
-BG_TOP = (32, 46, 70)
-BG_BOTTOM = (13, 22, 36)
-ACCENT = (247, 183, 49)
-STRIP = (232, 238, 246)
-
-
-def _gradient(size: int) -> Image.Image:
-    img = Image.new("RGB", (1, size))
-    draw = ImageDraw.Draw(img)
-    for y in range(size):
-        t = y / max(size - 1, 1)
-        draw.point(
-            (0, y),
-            fill=tuple(int(BG_TOP[i] + (BG_BOTTOM[i] - BG_TOP[i]) * t) for i in range(3)),
-        )
-    return img.resize((size, size), Image.NEAREST)
+INSET = 24
+RADIUS = 224
+ROOT = Path(__file__).resolve().parents[1]
+ASSETS = ROOT / "assets"
+SVG = ASSETS / "icon.svg"
+UI_LOGO = ROOT / "mediashelf" / "ui" / "assets" / "logo.png"
 
 
-def build() -> Image.Image:
-    img = _gradient(MASTER).convert("RGBA")
+def _painter(image: QImage) -> QPainter:
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+    return painter
 
-    # 圆角遮罩，留出一点透明边距
-    mask = Image.new("L", (MASTER, MASTER), 0)
-    ImageDraw.Draw(mask).rounded_rectangle((24, 24, MASTER - 24, MASTER - 24), radius=200, fill=255)
-    img.putalpha(mask)
 
-    layer = Image.new("RGBA", (MASTER, MASTER), (0, 0, 0, 0))
-    d = ImageDraw.Draw(layer)
+def _renderer() -> QSvgRenderer:
+    renderer = QSvgRenderer(str(SVG))
+    if not renderer.isValid():
+        raise RuntimeError(f"无法解析 SVG: {SVG}")
+    return renderer
 
-    # 胶片外框（留边距，让圆角矩形不贴边）
-    left, top, right, bottom = 196, 268, MASTER - 196, MASTER - 268
-    d.rounded_rectangle((left, top, right, bottom), radius=96, outline=STRIP, width=30, fill=None)
 
-    # 上下齿孔：贴在内侧，小而匀，避免看起来像锯齿
-    hole_w, hole_h = 46, 34
-    inset = 58
-    count = 5
-    usable = (right - left) - inset * 2
-    step = (usable - hole_w) / (count - 1)
-    for i in range(count):
-        x = left + inset + step * i
-        for y in (top + 30, bottom - 30 - hole_h):
-            d.rounded_rectangle((x, y, x + hole_w, y + hole_h), radius=10, fill=STRIP)
+def render_mark(size: int) -> QImage:
+    """透明底蓝色标记，用于界面品牌位与空状态。"""
+    image = QImage(size, size, QImage.Format_ARGB32_Premultiplied)
+    image.fill(Qt.transparent)
+    painter = _painter(image)
+    _renderer().render(painter, QRectF(0, 0, size, size))
+    painter.end()
+    return image
 
-    # 中心播放三角：按外接框居中，视觉重心才不偏
-    cx, cy = MASTER / 2, MASTER / 2
-    half_w, half_h = 118, 150
-    d.polygon(
-        [
-            (cx - half_w, cy - half_h),
-            (cx - half_w, cy + half_h),
-            (cx + half_w, cy),
-        ],
-        fill=ACCENT,
-    )
 
-    img.alpha_composite(layer)
-    return img
+def render_app_icon() -> QImage:
+    """白色圆角底板 + 蓝色标记，供 Windows 任务栏与可执行文件使用。"""
+    image = QImage(MASTER, MASTER, QImage.Format_ARGB32_Premultiplied)
+    image.fill(Qt.transparent)
+    painter = _painter(image)
+    tile = QRectF(INSET, INSET, MASTER - INSET * 2, MASTER - INSET * 2)
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(QColor("#ffffff"))
+    painter.drawRoundedRect(tile, RADIUS, RADIUS)
+    _renderer().render(painter, tile)
+    painter.end()
+    return image
 
 
 def main() -> int:
-    OUT.mkdir(parents=True, exist_ok=True)
-    master = build()
-    master.save(OUT / "icon.png")
+    app = QGuiApplication.instance() or QGuiApplication([])
+    ASSETS.mkdir(parents=True, exist_ok=True)
+    UI_LOGO.parent.mkdir(parents=True, exist_ok=True)
+
+    master = render_app_icon()
+    icon_png = ASSETS / "icon.png"
+    if not master.save(str(icon_png)):
+        raise RuntimeError(f"无法写入 {icon_png}")
+
     sizes = [(256, 256), (128, 128), (64, 64), (48, 48), (32, 32), (16, 16)]
-    master.save(OUT / "icon.ico", sizes=sizes)
-    print("已写入", OUT / "icon.ico", (OUT / "icon.ico").stat().st_size, "bytes")
+    with Image.open(icon_png) as img:
+        img.save(ASSETS / "icon.ico", sizes=sizes)
+
+    logo = render_mark(256)
+    if not logo.save(str(UI_LOGO)):
+        raise RuntimeError(f"无法写入 {UI_LOGO}")
+
+    print("已写入", ASSETS / "icon.ico", (ASSETS / "icon.ico").stat().st_size, "bytes")
+    print("已写入", icon_png, icon_png.stat().st_size, "bytes")
+    print("已写入", UI_LOGO, UI_LOGO.stat().st_size, "bytes")
+    del app
     return 0
 
 

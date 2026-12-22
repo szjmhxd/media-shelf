@@ -11,8 +11,11 @@ from pathlib import Path
 
 ROOT = Path(SPECPATH)
 
-# 运行期真正用到的数据文件只有样式表
-datas = [(str(ROOT / "mediashelf" / "ui" / "theme.qss"), "mediashelf/ui")]
+# 运行期真正用到的数据文件：样式表与界面品牌标记
+datas = [
+    (str(ROOT / "mediashelf" / "ui" / "theme.qss"), "mediashelf/ui"),
+    (str(ROOT / "mediashelf" / "ui" / "assets" / "logo.png"), "mediashelf/ui/assets"),
+]
 
 # 明确列出网络栈，避免 hook 漏收
 hiddenimports = [
